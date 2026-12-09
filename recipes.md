@@ -75,42 +75,30 @@ for (const result of results) {
 
 ## Graceful shutdown
 
-Use `clearQueue()` to discard pending tasks when shutting down. Promises for discarded tasks never settle, so only wait for already running tasks during shutdown:
+Enable `rejectOnClear` so `clearQueue()` rejects pending tasks with an `AbortError`. The already running tasks are not canceled, and `Promise.allSettled()` waits for them to finish:
 
 ```js
 import pLimit from 'p-limit';
 
-const limit = pLimit(5);
-
+const limit = pLimit({concurrency: 5, rejectOnClear: true});
 const urls = getUrls(); // Assume this returns a large list of URLs
+const promises = urls.map(url => limit(() => fetch(url)));
 
-const runningPromises = new Set();
+const signals = ['SIGTERM', 'SIGINT'];
+const shutdown = () => limit.clearQueue();
 
-const promises = urls.map(url => limit(async () => {
-	const fetchPromise = fetch(url);
-	runningPromises.add(fetchPromise);
-
-	try {
-		return await fetchPromise;
-	} finally {
-		runningPromises.delete(fetchPromise);
-	}
-}));
-
-const shutdown = () => {
-	// Discard pending tasks (already running tasks will complete)
-	limit.clearQueue();
-
-	void Promise.allSettled([...runningPromises]).finally(() => {
-		process.exit(0);
-	});
-};
-
-for (const signal of ['SIGTERM', 'SIGINT']) {
+for (const signal of signals) {
 	process.once(signal, shutdown);
 }
 
-const results = await Promise.allSettled(promises);
+let results;
+try {
+	results = await Promise.allSettled(promises);
+} finally {
+	for (const signal of signals) {
+		process.off(signal, shutdown);
+	}
+}
 ```
 
 ## Dynamic concurrency
